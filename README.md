@@ -10,6 +10,8 @@
 ![solved.ac 프로필 카드](https://ps-cards.seheon.kr/solvedac/profile/HANDLE)
 ```
 
+실제 README에 카드 7종을 배치한 모습은 [`seheon99/problem-solving`](https://github.com/seheon99/problem-solving/blob/main/README.md)에서 볼 수 있습니다.
+
 ## 카드 종류
 
 | 카드 | 표시하는 정보 |
