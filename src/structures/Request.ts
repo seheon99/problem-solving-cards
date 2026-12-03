@@ -1,14 +1,15 @@
 import type {
   Activity,
+  CardRequestMetrics,
   LeetCodeStats,
   ProblemStat,
   RatingPoint,
   TagRatingStat,
+  UpstreamCall,
   User,
 } from '../types'
 import axios from 'axios'
 import type { AxiosError, AxiosInstance } from 'axios'
-import type { FastifyBaseLogger } from 'fastify'
 
 const { SOLVEDAC_CLIENT_ID, SOLVEDAC_CLIENT_SECRET } = process.env
 if (!SOLVEDAC_CLIENT_ID || !SOLVEDAC_CLIENT_SECRET)
@@ -33,14 +34,36 @@ type V4ProblemPage = {
   problems: { level: number }[]
 }
 
+async function trackUpstream<T>(
+  metrics: CardRequestMetrics | null | undefined,
+  provider: UpstreamCall['provider'],
+  operation: string,
+  call: () => Promise<T>,
+  succeeded: (result: T) => boolean = () => true,
+): Promise<T> {
+  if (!metrics) return call()
+
+  const started = performance.now()
+  const result = Promise.resolve().then(call)
+  const complete = (success: boolean): UpstreamCall => ({
+    provider,
+    operation,
+    duration_ms: performance.now() - started,
+    success,
+  })
+  metrics.upstreamCalls.push(
+    result.then(
+      (value) => complete(succeeded(value)),
+      () => complete(false),
+    ),
+  )
+  return result
+}
+
 export default class RequestManager {
   private rest: AxiosInstance
 
-  private logger: FastifyBaseLogger
-
-  constructor(logger: FastifyBaseLogger) {
-    this.logger = logger.child({ name: 'Request' })
-
+  constructor() {
     this.rest = axios.create({
       baseURL: 'https://solved.ac/api/v4',
       headers: {
@@ -54,49 +77,63 @@ export default class RequestManager {
   // ponytail: in-process 10-minute cache, unbounded keys; swap for an LRU if handle count grows
   private cache = new Map<string, { at: number; data: unknown }>()
 
-  private async get<T>(path: string, params?: Record<string, string | number>) {
+  private async get<T>(
+    operation: string,
+    path: string,
+    params: Record<string, string | number> | undefined,
+    metrics?: CardRequestMetrics | null,
+  ) {
     const key = `${path}?${new URLSearchParams(
       params as Record<string, string>,
     )}`
     const hit = this.cache.get(key)
     if (hit && Date.now() - hit.at < 10 * 60 * 1000) return hit.data as T | null
 
-    this.logger.info(`GET ${key}`)
+    const { data } = await trackUpstream(metrics, 'solvedac', operation, () =>
+      this.rest.get<T>(path, { params, signal: metrics?.upstreamAbort.signal }),
+    ).catch((err: AxiosError | Error) => {
+      if (axios.isAxiosError(err) && err.response?.status === 404)
+        return { data: null }
 
-    const { data } = await this.rest
-      .get<T>(path, { params })
-      .catch((err: AxiosError | Error) => {
-        if (axios.isAxiosError(err) && err.response?.status === 404)
-          return { data: null }
-
-        throw err
-      })
+      throw err
+    })
 
     this.cache.set(key, { at: Date.now(), data })
     return data
   }
 
-  private getV4User(handle: string) {
-    return this.get<V4User>(`/users/${encodeURIComponent(handle)}`)
+  private getV4User(handle: string, metrics?: CardRequestMetrics | null) {
+    return this.get<V4User>(
+      'user',
+      `/users/${encodeURIComponent(handle)}`,
+      undefined,
+      metrics,
+    )
   }
 
   // v4 users carry no rank; the rankings search does. A failed lookup just leaves rank unset.
-  private async getRank(handle: string) {
+  private async getRank(handle: string, metrics?: CardRequestMetrics | null) {
     const res = await this.get<{
       exact: { handle: string; rank: number } | null
-    }>('/rankings/users/search', { q: handle, sort: 'rating' }).catch(
-      () => null,
-    )
+    }>(
+      'rank',
+      '/rankings/users/search',
+      { q: handle, sort: 'rating' },
+      metrics,
+    ).catch(() => null)
     const exact = res?.exact
     return exact && exact.handle.toLowerCase() === handle.toLowerCase()
       ? exact.rank
       : undefined
   }
 
-  async getUser(handle: string): Promise<User | null> {
+  async getUser(
+    handle: string,
+    metrics?: CardRequestMetrics | null,
+  ): Promise<User | null> {
     const [user, rank] = await Promise.all([
-      this.getV4User(handle),
-      this.getRank(handle),
+      this.getV4User(handle, metrics),
+      this.getRank(handle, metrics),
     ])
     if (!user) return null
 
@@ -114,13 +151,18 @@ export default class RequestManager {
   // ponytail: one request per 50 solved problems; cache per handle if rate limits bite
   // Callers check the user exists first. One search per level, reading only `total`,
   // so the cost is 31 requests however many problems the user has solved.
-  async getProblemStats(handle: string): Promise<ProblemStat[] | null> {
+  async getProblemStats(
+    handle: string,
+    metrics?: CardRequestMetrics | null,
+  ): Promise<ProblemStat[] | null> {
     const totals = await Promise.all(
       Array.from({ length: 31 }, (_, level) =>
-        this.get<V4ProblemPage>('/problems', {
-          q: `s@${handle} *${level}`,
-          page: 1,
-        }),
+        this.get<V4ProblemPage>(
+          'problems_by_level',
+          '/problems',
+          { q: `s@${handle} *${level}`, page: 1 },
+          metrics,
+        ),
       ),
     )
     if (totals.some((t) => !t)) return null
@@ -137,8 +179,11 @@ export default class RequestManager {
     }))
   }
 
-  async getTagRatingStats(handle: string): Promise<TagRatingStat[] | null> {
-    const user = await this.getV4User(handle)
+  async getTagRatingStats(
+    handle: string,
+    metrics?: CardRequestMetrics | null,
+  ): Promise<TagRatingStat[] | null> {
+    const user = await this.getV4User(handle, metrics)
     if (!user) return null
 
     return user.tagRatings.map(({ key, ...rest }) => ({
@@ -147,29 +192,43 @@ export default class RequestManager {
     }))
   }
 
-  async getActivity(handle: string, from: string, to: string) {
+  async getActivity(
+    handle: string,
+    from: string,
+    to: string,
+    metrics?: CardRequestMetrics | null,
+  ) {
     return this.get<Activity>(
+      'activity',
       `/users/${encodeURIComponent(handle)}/activity/days`,
       { from, to },
+      metrics,
     )
   }
 
-  async getRatingHistory(handle: string): Promise<RatingPoint[] | null> {
+  async getRatingHistory(
+    handle: string,
+    metrics?: CardRequestMetrics | null,
+  ): Promise<RatingPoint[] | null> {
     const res = await this.get<{ history: RatingPoint[] }>(
+      'rating_history',
       `/users/${encodeURIComponent(handle)}/rating/history`,
       { range: '1y' },
+      metrics,
     )
     return res?.history ?? null
   }
 
   // LeetCode's public GraphQL API; null when the user doesn't exist.
-  async getLeetCode(handle: string): Promise<LeetCodeStats | null> {
+  async getLeetCode(
+    handle: string,
+    metrics?: CardRequestMetrics | null,
+  ): Promise<LeetCodeStats | null> {
     const key = `leetcode:${handle}`
     const hit = this.cache.get(key)
     if (hit && Date.now() - hit.at < 10 * 60 * 1000)
       return hit.data as LeetCodeStats | null
 
-    this.logger.info(`POST leetcode ${handle}`)
     const query = `query($u: String!) {
       matchedUser(username: $u) {
         username
@@ -180,7 +239,8 @@ export default class RequestManager {
       allQuestionsCount { difficulty count }
     }`
     type Count = { difficulty: LeetCodeDifficultyKey; count: number }
-    const { data } = await axios.post<{
+    type GraphQLResponse = {
+      errors?: unknown[]
       data?: {
         matchedUser: {
           username: string
@@ -194,10 +254,22 @@ export default class RequestManager {
         } | null
         allQuestionsCount: Count[]
       }
-    }>(
-      'https://leetcode.com/graphql',
-      { query, variables: { u: handle } },
-      { headers: { Referer: 'https://leetcode.com' }, timeout: 10000 },
+    }
+    const { data } = await trackUpstream(
+      metrics,
+      'leetcode',
+      'user_stats',
+      () =>
+        axios.post<GraphQLResponse>(
+          'https://leetcode.com/graphql',
+          { query, variables: { u: handle } },
+          {
+            headers: { Referer: 'https://leetcode.com' },
+            timeout: 10000,
+            signal: metrics?.upstreamAbort.signal,
+          },
+        ),
+      ({ data }) => !!data?.data && !data.errors?.length,
     )
 
     const user = data.data?.matchedUser

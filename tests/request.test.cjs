@@ -7,7 +7,6 @@ process.env.SOLVEDAC_CLIENT_ID ??= 'test'
 process.env.SOLVEDAC_CLIENT_SECRET ??= 'test'
 const RequestManager = require('../src/structures/Request').default
 
-const logger = { child: () => logger, info() {}, warn() {}, error() {} }
 const v4User = {
   handle: 'seheon99',
   tier: 15,
@@ -16,7 +15,7 @@ const v4User = {
 }
 
 function manager(search) {
-  const m = new RequestManager(logger)
+  const m = new RequestManager()
   m.rest = {
     get: async (path) => {
       if (path === '/rankings/users/search') return search()

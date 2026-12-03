@@ -170,6 +170,34 @@ GitHub에서 보는 사람의 테마에 맞추려면 아래처럼 `<picture>`를
 - LeetCode 사용자 이름: 영문자, 숫자, 밑줄(`_`), 하이픈(`-`) 사용 가능
 - 형식이 올바르지 않으면 `400`, 해당 계정을 찾을 수 없으면 `404`를 반환합니다.
 
+## 카드 요청 로그
+
+운영에서는 표준 출력에 JSON을 한 줄씩 기록합니다. `NODE_ENV=development`에서만 `pino-pretty`를 사용합니다.
+
+카드 요청을 처리하면 성공과 실패 모두 `card_request_completed`를 한 번 기록합니다. `route`는 `/solvedac/profile/:handle`과 같은 경로 패턴이며, 집계 이벤트에서 사용자 핸들, 원본 URL, 쿼리 문자열, API 응답 본문을 제외합니다.
+
+- `status_code`는 응답 상태 코드, `total_ms`는 응답 전송이 끝날 때까지 걸린 시간입니다.
+- `upstream_calls`는 실제 외부 호출의 `provider`, `operation`, `duration_ms`, `success`를 담습니다. API 데이터 캐시에서 모든 데이터를 가져오면 빈 배열입니다. 병렬 호출의 시간은 겹칠 수 있으므로 요청 지연은 `total_ms`로 확인합니다. 응답 뒤에도 실행 중인 호출은 최대 10초까지 기다리며, 그때까지 끝나지 않은 호출은 취소하고 실패로 기록합니다.
+- `card_cache_hit`는 SVG 캐시 적중 시 `true`, 조회 실패 시 `false`, 조회를 건너뛰면 `null`입니다. `render_ms`는 렌더러가 실행됐을 때만 기록하며 캐시 읽기와 쓰기 시간은 제외합니다.
+
+아래 LogQL 예시는 최근 1시간 동안 원본 서버에 도달해 완료된 카드 요청을 집계합니다. GitHub README 조회수와 순사용자 수는 별도 지표입니다. `service_name`은 Loki 수집 설정에 맞게 바꿉니다.
+
+**전체 카드 요청 수**
+
+```logql
+sum(count_over_time({service_name="ps-cards"}
+  | json card_event="event"
+  | __error__="" | card_event="card_request_completed" [1h]))
+```
+
+**카드 종류별 요청 수**
+
+```logql
+sum by (card_route) (count_over_time({service_name="ps-cards"}
+  | json card_event="event", card_route="route"
+  | __error__="" | card_event="card_request_completed" [1h]))
+```
+
 ## 원본 프로젝트와 라이선스
 
 [Starcea](https://github.com/star0202)의 [solvedac-cards](https://github.com/star0202/solvedac-cards)를 바탕으로 만든 프로젝트입니다. MIT 라이선스를 따릅니다. 자세한 내용은 [LICENSE](LICENSE)를 참고하세요.

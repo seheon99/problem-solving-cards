@@ -77,7 +77,6 @@ test('LeetCode handles allow hyphens', () => {
 })
 
 test('getLeetCode maps the GraphQL response and returns null for unknown users', async (t) => {
-  const logger = { child: () => logger, info() {} }
   const live = {
     data: {
       matchedUser: {
@@ -102,10 +101,7 @@ test('getLeetCode maps the GraphQL response and returns null for unknown users',
     },
   }
   t.mock.method(axios, 'post', async () => ({ data: live }))
-  assert.deepEqual(
-    await new RequestManager(logger).getLeetCode('seheon99'),
-    stats,
-  )
+  assert.deepEqual(await new RequestManager().getLeetCode('seheon99'), stats)
   live.data.matchedUser = null
-  assert.equal(await new RequestManager(logger).getLeetCode('nobody'), null)
+  assert.equal(await new RequestManager().getLeetCode('nobody'), null)
 })
