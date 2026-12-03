@@ -3,7 +3,7 @@ WORKDIR /app
 RUN corepack enable
 
 COPY package.json pnpm-lock.yaml ./
-# ponytail: keep devDependencies — react and pino-pretty are dev deps but needed at runtime
+# React is a dev dependency used by the SVG renderer at runtime.
 RUN pnpm install --frozen-lockfile
 COPY tsconfig.json ./
 COPY src ./src

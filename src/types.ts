@@ -107,3 +107,17 @@ export type LeetCodeStats = {
   total: Record<LeetCodeDifficulty | 'All', number>
   contest: { rating: number; attended: number; topPercentage: number } | null
 }
+
+export type UpstreamCall = {
+  provider: 'solvedac' | 'leetcode'
+  operation: string
+  duration_ms: number
+  success: boolean
+}
+
+export type CardRequestMetrics = {
+  upstreamCalls: Promise<UpstreamCall>[]
+  upstreamAbort: AbortController
+  cardCacheHit: boolean | null
+  renderMs?: number
+}
