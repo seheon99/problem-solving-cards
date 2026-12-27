@@ -7,19 +7,39 @@ on:
     branches: ["main"]
 
 jobs:
-  release:
+  build:
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
-      id-token: write
+    outputs:
+      image: ${{ steps.build.outputs.image }}
     steps:
-      - uses: seheon99/build-and-deploy@v1
+      - uses: actions/checkout@v7
+      # On pull requests this only builds: no registry login and no publishing.
+      - uses: seheon99/build-and-deploy/build@v2.0.1
+        id: build
         with:
-          service-name: ps-cards
-          registry: ghcr.io/seheon99/ps-cards
-          dry-run: ${{ github.event_name == 'pull_request' }}
+          image: ghcr.io/seheon99/ps-cards
+
+  deploy:
+    if: github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+    concurrency:
+      group: deploy-ps-cards
+      queue: max
+    steps:
+      - uses: seheon99/build-and-deploy/deploy@v2.0.1
+        with:
+          image: ${{ needs.build.outputs.image }}
+          service: ps-cards
+          remote-path: ${{ secrets.DEPLOY_PATH }}
           ssh-host: ${{ secrets.SSH_HOST }}
           ssh-user: ${{ secrets.SSH_USER }}
           ssh-key: ${{ secrets.SSH_KEY }}
-          ssh-port: ${{ secrets.SSH_PORT || 22 }}
+          ssh-known-hosts: ${{ secrets.SSH_KNOWN_HOSTS }}
+          tailscale-client-id: ${{ vars.TAILSCALE_CLIENT_ID }}
+          tailscale-audience: ${{ vars.TAILSCALE_AUDIENCE }}
